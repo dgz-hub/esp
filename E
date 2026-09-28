@@ -1,0 +1,2092 @@
+do
+
+    local ProximityPromptService = game:GetService("ProximityPromptService")
+    local RunService = game:GetService("RunService")
+
+    local ManualFastClickEnabled = false
+    local PromptConnection = nil
+    local HeartbeatConnection = nil
+
+    local function ApplyHoldDuration(prompt)
+        if not prompt then return end
+        pcall(function()
+            prompt.HoldDuration = 0
+        end)
+    end
+
+    local function ScanAllPrompts()
+        
+        for _, descendant in ipairs(workspace:GetDescendants()) do
+            if descendant:IsA("ProximityPrompt") then
+                ApplyHoldDuration(descendant)
+            end
+        end
+
+        local Player = game.Players.LocalPlayer
+        if Player then
+            local PlayerGui = Player:FindFirstChild("PlayerGui")
+            if PlayerGui then
+                for _, descendant in ipairs(PlayerGui:GetDescendants()) do
+                    if descendant:IsA("ProximityPrompt") then
+                        ApplyHoldDuration(descendant)
+                    end
+                end
+            end
+        end
+    end
+
+    local function EnableManualFastClick()
+        if ManualFastClickEnabled then return end
+        ManualFastClickEnabled = true
+
+        ScanAllPrompts()
+
+        if PromptConnection then
+            PromptConnection:Disconnect()
+            PromptConnection = nil
+        end
+        PromptConnection = ProximityPromptService.PromptShown:Connect(function(prompt)
+            if not ManualFastClickEnabled then return end
+            ApplyHoldDuration(prompt)
+        end)
+
+        if HeartbeatConnection then
+            HeartbeatConnection:Disconnect()
+            HeartbeatConnection = nil
+        end
+        local Counter = 0
+        HeartbeatConnection = RunService.Heartbeat:Connect(function()
+            if not ManualFastClickEnabled then return end
+            Counter = Counter + 1
+            if Counter >= 30 then 
+                Counter = 0
+                ScanAllPrompts()
+            end
+        end)
+
+    end
+
+    local function DisableManualFastClick()
+        if not ManualFastClickEnabled then return end
+        ManualFastClickEnabled = false
+
+        if PromptConnection then
+            PromptConnection:Disconnect()
+            PromptConnection = nil
+        end
+        if HeartbeatConnection then
+            HeartbeatConnection:Disconnect()
+            HeartbeatConnection = nil
+        end
+
+    end
+
+    local function ToggleManualFastClick()
+        if ManualFastClickEnabled then
+            DisableManualFastClick()
+        else
+            EnableManualFastClick()
+        end
+    end
+
+    _G.YOKUDO_ManualFastClick = {
+        Enable = EnableManualFastClick,
+        Disable = DisableManualFastClick,
+        Toggle = ToggleManualFastClick,
+        IsEnabled = function() return ManualFastClickEnabled end,
+        ScanAllPrompts = ScanAllPrompts,
+        ApplyHoldDuration = ApplyHoldDuration
+    }
+
+end
+
+do
+
+    local Players = game:GetService("Players")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+    local Player = Players.LocalPlayer
+    local Container
+
+    local AutoFarmEnabled = false
+    local SelectedEgg = nil
+    local EggList = {}
+    local EggCatalog = {}
+
+    local Assets
+    local Configs
+    local EggModels
+
+    local function RefreshGameFolders()
+        local DataFolder = ReplicatedStorage:FindFirstChild("Data")
+        Assets = DataFolder and DataFolder:FindFirstChild("Assets")
+        Configs = Assets and Assets:FindFirstChild("Configs")
+
+        local ReplicatedAssets = ReplicatedStorage:FindFirstChild("Assets")
+        local Models = ReplicatedAssets and ReplicatedAssets:FindFirstChild("Models")
+        EggModels = Models and Models:FindFirstChild("Eggs")
+        Container = workspace:FindFirstChild("AreaEggSlotsClient")
+    end
+
+    RefreshGameFolders()
+
+    local MeshIdToCategory = {}
+    local TextureIdToCategory = {}
+    local ConfigAliasToCategory = {}
+
+    local function NormalizeIdentifier(Value)
+        local Text = string.lower(tostring(Value or ""))
+        return string.gsub(Text, "[^%w]", "")
+    end
+
+    local function BuildMeshIdMap()
+        if not Configs or not EggModels then
+            return
+        end
+
+        MeshIdToCategory = {}
+        TextureIdToCategory = {}
+
+        for _, Config in ipairs(Configs:GetChildren()) do
+            local Success, Module = pcall(function()
+                return require(Config)
+            end)
+            if Success and Module and Module.Egg then
+                local ModelName = Module.Egg.ModelName or Config.Name
+                local EggTemplate = EggModels:FindFirstChild(ModelName)
+                if EggTemplate then
+                    for _, descendant in ipairs(EggTemplate:GetDescendants()) do
+                        if descendant:IsA("MeshPart") and descendant.MeshId ~= "" then
+                            MeshIdToCategory[descendant.MeshId] = Config.Name
+                            if descendant.TextureID ~= "" then
+                                TextureIdToCategory[descendant.TextureID] = Config.Name
+                            end
+                        end
+                        if descendant:IsA("SpecialMesh") and descendant.MeshId ~= "" then
+                            MeshIdToCategory[descendant.MeshId] = Config.Name
+                            if descendant.TextureId ~= "" then
+                                TextureIdToCategory[descendant.TextureId] = Config.Name
+                            end
+                        end
+                        if descendant:IsA("Decal") or descendant:IsA("Texture") then
+                            if descendant.Texture ~= "" then
+                                TextureIdToCategory[descendant.Texture] = Config.Name
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    BuildMeshIdMap()
+
+    local function GetReadableName(Value, Fallback)
+        if type(Value) == "table" then
+            return GetReadableName(
+                Value.DisplayName or Value.Name or Value.name
+                    or Value.Value or Value.value
+                    or Value.Label or Value.label or Value[1],
+                Fallback
+            )
+        end
+
+        local Text = tostring(Value or "")
+        if Text == "" or string.find(Text, "table:", 1, true) then
+            return tostring(Fallback)
+        end
+        return Text
+    end
+
+    local function GetIconValue(Value)
+        if type(Value) == "table" then
+            return GetIconValue(
+                Value.Image or Value.ImageId or Value.AssetId
+                    or Value.Texture or Value.Icon or Value[1]
+            )
+        end
+
+        local Text = tostring(Value or "")
+        if Text == "" or Text == "nil"
+            or string.find(Text, "table:", 1, true) then
+            return nil
+        end
+
+        if tonumber(Text) then
+            return "rbxassetid://" .. Text
+        end
+        return Text
+    end
+
+    local function GetPetData(AssetCategory)
+        if not Configs then return nil end
+        local Config = Configs:FindFirstChild(AssetCategory)
+        if not Config then return nil end
+
+        local Data = {
+            Name = AssetCategory,
+            DisplayName = AssetCategory,
+            EarningRate = 0,
+            Icon = nil
+        }
+
+        local Success, Module = pcall(function()
+            return require(Config)
+        end)
+
+        if Success and Module then
+            Data.DisplayName = GetReadableName(Module.DisplayName, AssetCategory)
+            Data.EarningRate = Module.EarningRate or 0
+            Data.Icon = GetIconValue(
+                Module.Icon
+                    or (type(Module.Egg) == "table" and Module.Egg.Icon)
+                    or (type(Module.Pet) == "table" and Module.Pet.Icon)
+            )
+        end
+
+        return Data
+    end
+
+    local function BuildEggCatalog()
+        EggCatalog = {}
+        ConfigAliasToCategory = {}
+        if not Configs then
+            return EggCatalog
+        end
+
+        for _, Config in ipairs(Configs:GetChildren()) do
+            local Success, Module = pcall(function()
+                return require(Config)
+            end)
+
+            if Success and Module and Module.Egg then
+                local Data = GetPetData(Config.Name)
+                if Data then
+                    ConfigAliasToCategory[NormalizeIdentifier(Config.Name)] = Config.Name
+                    ConfigAliasToCategory[NormalizeIdentifier(Data.DisplayName)] = Config.Name
+                    ConfigAliasToCategory[NormalizeIdentifier(Module.Egg.ModelName)] = Config.Name
+                    ConfigAliasToCategory[NormalizeIdentifier(Module.Egg.Name)] = Config.Name
+                    ConfigAliasToCategory[NormalizeIdentifier(Module.Egg.DisplayName)] = Config.Name
+
+                    table.insert(EggCatalog, {
+                        Id = Config.Name,
+                        Category = Config.Name,
+                        DisplayName = Data.DisplayName,
+                        Icon = Data.Icon,
+                        EarningRate = Data.EarningRate
+                    })
+                end
+            end
+        end
+
+        table.sort(EggCatalog, function(a, b)
+            local AName = tostring(a.DisplayName or a.Category)
+            local BName = tostring(b.DisplayName or b.Category)
+            if AName == BName then
+                return tostring(a.Category) < tostring(b.Category)
+            end
+            return AName < BName
+        end)
+
+        return EggCatalog
+    end
+
+    BuildEggCatalog()
+
+    local function FormatMoney(Amount)
+        if type(Amount) ~= "number" then return tostring(Amount) end
+        if Amount >= 1e12 then
+            return string.format("%.2fT", Amount / 1e12)
+        elseif Amount >= 1e9 then
+            return string.format("%.2fB", Amount / 1e9)
+        elseif Amount >= 1e6 then
+            return string.format("%.2fM", Amount / 1e6)
+        elseif Amount >= 1e3 then
+            return string.format("%.2fK", Amount / 1e3)
+        else
+            return tostring(math.floor(Amount))
+        end
+    end
+
+    local function CalculateRatePerSecond(EarningRate, Scale, Mutations)
+        local PayoutFactor
+        if Scale <= 5 then
+            PayoutFactor = Scale ^ 1.85
+        else
+            PayoutFactor = (Scale / 5) ^ 1.2 * 19.637875755794113
+        end
+
+        local MutationMultiplier = 1
+        if Mutations and #Mutations > 0 then
+            local Success, MutationsModule = pcall(function()
+                return require(ReplicatedStorage.Shared.Modules.Mutations)
+            end)
+            if Success and MutationsModule then
+                MutationMultiplier = MutationsModule.EarningsFor(Mutations)
+            end
+        end
+
+        return math.round(EarningRate * PayoutFactor * MutationMultiplier)
+    end
+
+    local function FindCategoryFromValue(Value)
+        if Value == nil then
+            return nil
+        end
+
+        local Text = tostring(Value)
+        if Text == "" or Text == "nil"
+            or string.find(Text, "table:", 1, true) then
+            return nil
+        end
+
+        if Configs then
+            local DirectConfig = Configs:FindFirstChild(Text)
+            if DirectConfig then
+                return DirectConfig.Name
+            end
+        end
+
+        local Normalized = NormalizeIdentifier(Text)
+        local ExactCategory = ConfigAliasToCategory[Normalized]
+        if ExactCategory then
+            return ExactCategory
+        end
+
+        if #Normalized >= 4 then
+            for Alias, Category in pairs(ConfigAliasToCategory) do
+                if #Alias >= 4 and string.find(Normalized, Alias, 1, true) then
+                    return Category
+                end
+            end
+        end
+
+        return nil
+    end
+
+    local function FindAssetCategory(EggModel)
+        local IdentifierKeys = {
+            "AssetCategory",
+            "Category",
+            "EggCategory",
+            "AssetName",
+            "EggName",
+            "PetName",
+            "ModelName"
+        }
+
+        local function CheckInstance(instance)
+            local Category = FindCategoryFromValue(instance.Name)
+            if Category then
+                return Category
+            end
+
+            for _, Key in ipairs(IdentifierKeys) do
+                Category = FindCategoryFromValue(instance:GetAttribute(Key))
+                if Category then
+                    return Category
+                end
+            end
+
+            for _, Key in ipairs(IdentifierKeys) do
+                local ValueObject = instance:FindFirstChild(Key)
+                if ValueObject and ValueObject:IsA("StringValue") then
+                    Category = FindCategoryFromValue(ValueObject.Value)
+                    if Category then
+                        return Category
+                    end
+                end
+            end
+
+            return nil
+        end
+
+        local Category = CheckInstance(EggModel)
+        if Category then
+            return Category
+        end
+
+        for _, descendant in ipairs(EggModel:GetDescendants()) do
+            Category = CheckInstance(descendant)
+            if Category then
+                return Category
+            end
+
+            if descendant:IsA("MeshPart") then
+                Category = MeshIdToCategory[descendant.MeshId]
+                    or TextureIdToCategory[descendant.TextureID]
+                if Category then
+                    return Category
+                end
+            elseif descendant:IsA("SpecialMesh") then
+                Category = MeshIdToCategory[descendant.MeshId]
+                    or TextureIdToCategory[descendant.TextureId]
+                if Category then
+                    return Category
+                end
+            elseif descendant:IsA("Decal") or descendant:IsA("Texture") then
+                Category = TextureIdToCategory[descendant.Texture]
+                if Category then
+                    return Category
+                end
+            end
+        end
+
+        return nil
+    end
+
+    local function HasLiveEggMarker(instance)
+        if not instance then return false end
+
+        local Spawned = instance:GetAttribute("Spawned")
+        local IsSpawned = instance:GetAttribute("IsSpawned")
+        if Spawned == true or IsSpawned == true then
+            return true
+        end
+
+        if instance:GetAttribute("AssetScale") ~= nil
+            or instance:GetAttribute("Mutations") ~= nil then
+            return true
+        end
+
+        if instance:FindFirstChildWhichIsA("ProximityPrompt", true) then
+            return true
+        end
+
+        for _, descendant in ipairs(instance:GetDescendants()) do
+            if descendant:GetAttribute("Spawned") == true
+                or descendant:GetAttribute("IsSpawned") == true
+                or descendant:GetAttribute("AssetScale") ~= nil
+                or descendant:GetAttribute("Mutations") ~= nil then
+                return true
+            end
+        end
+
+        return false
+    end
+
+    local function GetNumberFromInstance(instance, Keys)
+        local function Read(source)
+            for _, Key in ipairs(Keys) do
+                local Value = source:GetAttribute(Key)
+                local Number = tonumber(Value)
+                if Number then
+                    return Number
+                end
+            end
+            return nil
+        end
+
+        local Number = Read(instance)
+        if Number then
+            return Number
+        end
+
+        for _, descendant in ipairs(instance:GetDescendants()) do
+            Number = Read(descendant)
+            if Number then
+                return Number
+            end
+        end
+
+        return nil
+    end
+
+    local function IsSpawnedEgg(child, AllowDroppedSelectedEgg)
+        if not child or not child:IsA("Model") then
+            return false
+        end
+
+        if string.find(child.Name, "FirstAreaEgg") then
+            return false
+        end
+
+        if AllowDroppedSelectedEgg
+            and SelectedEgg
+            and child.Name == SelectedEgg.Id
+            and child.Parent == workspace then
+            return true
+        end
+
+        local Spawned = child:GetAttribute("Spawned")
+        local IsSpawned = child:GetAttribute("IsSpawned")
+
+        if Spawned == false or IsSpawned == false then
+            return false
+        end
+
+        if not Container or not child:IsDescendantOf(Container) then
+            return false
+        end
+
+        local Ancestor = child.Parent
+        while Ancestor and Ancestor ~= Container do
+            if Ancestor:IsA("Model") then
+                return false
+            end
+            Ancestor = Ancestor.Parent
+        end
+
+        return HasLiveEggMarker(child) or
+            (Spawned == nil and IsSpawned == nil)
+    end
+
+    local function ScanEggs()
+        EggList = {}
+        RefreshGameFolders()
+        if not Container or not Configs then
+            return EggList
+        end
+        if next(MeshIdToCategory) == nil then
+            BuildMeshIdMap()
+        end
+
+        local SeenEggModels = {}
+
+        local function AddEgg(child, AllowDroppedSelectedEgg)
+            if SeenEggModels[child] then
+                return
+            end
+            SeenEggModels[child] = true
+
+            if IsSpawnedEgg(child, AllowDroppedSelectedEgg) then
+                local AssetCategory = FindAssetCategory(child)
+                if not AssetCategory and SelectedEgg
+                    and child.Name == SelectedEgg.Id then
+                    AssetCategory = SelectedEgg.Category
+                end
+
+                if AssetCategory then
+                    local Data = GetPetData(AssetCategory)
+                    if not Data and SelectedEgg
+                        and child.Name == SelectedEgg.Id then
+                        Data = SelectedEgg
+                    end
+
+                    if Data then
+                        local Scale = child:GetAttribute("AssetScale") or 1
+                        local Mutations = child:GetAttribute("Mutations") or {}
+                        local RealRate = CalculateRatePerSecond(Data.EarningRate, Scale, Mutations)
+
+                        table.insert(EggList, {
+                            Id = child.Name,
+                            Category = AssetCategory,
+                            SelectionKey = AssetCategory,
+                            DisplayName = Data.DisplayName,
+                            Icon = Data.Icon,
+                            Scale = Scale,
+                            EarningRate = RealRate,
+                            Model = child
+                        })
+                    end
+                elseif HasLiveEggMarker(child) or child.Parent == Container then
+                    
+                    local DisplayName = GetReadableName(
+                        child:GetAttribute("DisplayName")
+                            or child:GetAttribute("Name"),
+                        child.Name
+                    )
+                    local Icon = GetIconValue(
+                        child:GetAttribute("Icon")
+                            or child:GetAttribute("Image")
+                            or child:GetAttribute("Texture")
+                    )
+                    local BaseRate = GetNumberFromInstance(child, {
+                        "EarningRate",
+                        "MoneyPerSecond",
+                        "CashPerSecond",
+                        "Generation",
+                        "Income"
+                    }) or 0
+                    local Scale = child:GetAttribute("AssetScale") or 1
+                    local Mutations = child:GetAttribute("Mutations") or {}
+                    local RealRate = CalculateRatePerSecond(
+                        BaseRate,
+                        Scale,
+                        Mutations
+                    )
+
+                    table.insert(EggList, {
+                        Id = child.Name,
+                        Category = child.Name,
+                        SelectionKey = child.Name,
+                        DisplayName = DisplayName,
+                        Icon = Icon,
+                        Scale = Scale,
+                        EarningRate = RealRate,
+                        Model = child
+                    })
+                end
+            end
+        end
+
+        for _, child in ipairs(Container:GetChildren()) do
+            AddEgg(child, false)
+        end
+        for _, descendant in ipairs(Container:GetDescendants()) do
+            if descendant:IsA("Model") then
+                AddEgg(descendant, false)
+            end
+        end
+
+        if SelectedEgg and SelectedEgg.Id then
+            local DroppedEgg = workspace:FindFirstChild(SelectedEgg.Id)
+            if DroppedEgg then
+                AddEgg(DroppedEgg, true)
+            end
+        end
+
+        table.sort(EggList, function(a, b)
+            return a.EarningRate > b.EarningRate
+        end)
+
+        return EggList
+    end
+
+    local function EnableAutoFarm()
+        AutoFarmEnabled = true
+    end
+
+    local function DisableAutoFarm()
+        AutoFarmEnabled = false
+    end
+
+    local function SelectEgg(EggData)
+        SelectedEgg = EggData
+
+    end
+
+    local function StartTeleport()
+        if not SelectedEgg then
+            return
+        end
+
+        local Method = "TeleportFly"
+        local ReturnMethod = "TeleportFly"
+        local Speed = _G.YOKUDO_TeleportSpeed or 1050
+
+        if _G.YOKUDO_TeleportSystem then
+            _G.YOKUDO_TeleportSystem.SetMethod(Method)
+            if _G.YOKUDO_TeleportSystem.SetReturnMethod then
+                _G.YOKUDO_TeleportSystem.SetReturnMethod(ReturnMethod)
+            end
+            _G.YOKUDO_TeleportSystem.SetSpeed(Speed)
+            _G.YOKUDO_TeleportSystem.SetTargetId(SelectedEgg.Id)
+            _G.YOKUDO_TeleportSystem.Enable()
+        end
+    end
+
+    local function StopTeleport()
+        if _G.YOKUDO_TeleportSystem then
+            _G.YOKUDO_TeleportSystem.Disable()
+        end
+    end
+
+    _G.YOKUDO_AutoFarm = {
+        Enable = EnableAutoFarm,
+        Disable = DisableAutoFarm,
+        IsEnabled = function() return AutoFarmEnabled end,
+        ScanEggs = ScanEggs,
+        GetEggList = function() return EggList end,
+        GetEggCatalog = function() return EggCatalog end,
+        SelectEgg = SelectEgg,
+        StartTeleport = StartTeleport,
+        StopTeleport = StopTeleport,
+        GetSelectedEgg = function() return SelectedEgg end,
+        FormatMoney = FormatMoney
+    }
+
+end
+
+do
+
+    local Players = game:GetService("Players")
+    local RunService = game:GetService("RunService")
+
+    local Player = Players.LocalPlayer
+
+    local WalkSpeedEnabled = false
+    local WalkSpeedValue = 50
+    local OriginalWalkSpeed = 16
+    local Connection = nil
+
+    local function GetHumanoid()
+        local Char = Player.Character
+        if not Char then return nil end
+        return Char:FindFirstChildOfClass("Humanoid")
+    end
+
+    local function ApplyWalkSpeed()
+        local Hum = GetHumanoid()
+        if Hum then
+            Hum.WalkSpeed = WalkSpeedValue
+        end
+    end
+
+    local function StopWalkSpeed()
+        local Hum = GetHumanoid()
+        if Hum then
+            Hum.WalkSpeed = OriginalWalkSpeed
+        end
+        if Connection then
+            Connection:Disconnect()
+            Connection = nil
+        end
+    end
+
+    local function StartWalkSpeed()
+        local Hum = GetHumanoid()
+        if Hum then
+            OriginalWalkSpeed = Hum.WalkSpeed
+        end
+
+        ApplyWalkSpeed()
+
+        if Connection then
+            Connection:Disconnect()
+        end
+
+        Connection = RunService.Heartbeat:Connect(function()
+            if WalkSpeedEnabled then
+                ApplyWalkSpeed()
+            end
+        end)
+    end
+
+    local function SetWalkSpeedValue(Value)
+        WalkSpeedValue = math.clamp(Value, 50, 1000)
+        if WalkSpeedEnabled then
+            ApplyWalkSpeed()
+        end
+    end
+
+    local function ToggleWalkSpeed()
+        WalkSpeedEnabled = not WalkSpeedEnabled
+
+        if WalkSpeedEnabled then
+            StartWalkSpeed()
+        else
+            StopWalkSpeed()
+        end
+    end
+
+    local function EnableWalkSpeed()
+        WalkSpeedEnabled = true
+        StartWalkSpeed()
+    end
+
+    local function DisableWalkSpeed()
+        WalkSpeedEnabled = false
+        StopWalkSpeed()
+    end
+
+    Player.CharacterAdded:Connect(function()
+        if WalkSpeedEnabled then
+            task.wait(1)
+            local Hum = GetHumanoid()
+            if Hum then
+                OriginalWalkSpeed = Hum.WalkSpeed
+            end
+            ApplyWalkSpeed()
+        end
+    end)
+
+    _G.YOKUDO_WalkSpeed = {
+        Toggle = ToggleWalkSpeed,
+        Enable = EnableWalkSpeed,
+        Disable = DisableWalkSpeed,
+        SetValue = SetWalkSpeedValue,
+        IsEnabled = function() return WalkSpeedEnabled end,
+        GetValue = function() return WalkSpeedValue end
+    }
+
+end
+
+do
+
+    local AntiTrapEnabled = false
+
+    local function RemoveDebrisChildren()
+        local Folder = workspace:FindFirstChild("__DEBRIS")
+        if not Folder then return end
+
+        for _, child in ipairs(Folder:GetChildren()) do
+            pcall(function()
+                child:Destroy()
+            end)
+        end
+    end
+
+    local function EnableAntiTrap()
+        if AntiTrapEnabled then return end
+        AntiTrapEnabled = true
+
+        RemoveDebrisChildren()
+
+        task.spawn(function()
+            while AntiTrapEnabled do
+                task.wait(1)
+                if AntiTrapEnabled then
+                    RemoveDebrisChildren()
+                end
+            end
+        end)
+
+    end
+
+    local function DisableAntiTrap()
+        AntiTrapEnabled = false
+    end
+
+    local function ToggleAntiTrap()
+        if AntiTrapEnabled then
+            DisableAntiTrap()
+        else
+            EnableAntiTrap()
+        end
+    end
+
+    _G.YOKUDO_AntiTrap = {
+        Toggle = ToggleAntiTrap,
+        Enable = EnableAntiTrap,
+        Disable = DisableAntiTrap,
+        IsEnabled = function() return AntiTrapEnabled end
+    }
+
+end
+
+do
+
+    local Players = game:GetService("Players")
+    local RunService = game:GetService("RunService")
+
+    local Player = Players.LocalPlayer
+
+    local GodModeEnabled = false
+    local GodModeConnection = nil
+    local GodMode = true
+
+    local function RunGodMode()
+        local Character = Player.Character
+        if not Character then return end
+
+        local OldHumanoid = Character:FindFirstChildOfClass("Humanoid")
+        if not OldHumanoid then
+            return
+        end
+
+
+        local SavedJumpProperties = {}
+
+        local function SaveJumpProperty(Property)
+            local Success, Value = pcall(function()
+                return OldHumanoid[Property]
+            end)
+            if Success then
+                SavedJumpProperties[Property] = Value
+            end
+        end
+
+        SaveJumpProperty("JumpPower")
+        SaveJumpProperty("JumpHeight")
+        SaveJumpProperty("UseJumpPower")
+
+        local SavedEvaluateStateMachine
+        pcall(function()
+            SavedEvaluateStateMachine = OldHumanoid.EvaluateStateMachine
+        end)
+
+        local SavedStates = {}
+        local States = {
+            Enum.HumanoidStateType.FallingDown,
+            Enum.HumanoidStateType.Running,
+            Enum.HumanoidStateType.RunningNoPhysics,
+            Enum.HumanoidStateType.Climbing,
+            Enum.HumanoidStateType.StrafingNoPhysics,
+            Enum.HumanoidStateType.Ragdoll,
+            Enum.HumanoidStateType.GettingUp,
+            Enum.HumanoidStateType.Jumping,
+            Enum.HumanoidStateType.Landed,
+            Enum.HumanoidStateType.Flying,
+            Enum.HumanoidStateType.Freefall,
+            Enum.HumanoidStateType.Seated,
+            Enum.HumanoidStateType.PlatformStanding,
+            Enum.HumanoidStateType.Dead,
+            Enum.HumanoidStateType.Swimming,
+            Enum.HumanoidStateType.Physics,
+        }
+
+        for _, State in ipairs(States) do
+            local Success, Enabled = pcall(function()
+                return OldHumanoid:GetStateEnabled(State)
+            end)
+            if Success then
+                SavedStates[State] = Enabled
+            end
+        end
+
+        local NewHumanoid = OldHumanoid:Clone()
+        if not NewHumanoid then
+            return
+        end
+        NewHumanoid.Name = OldHumanoid.Name
+
+        for _, Child in ipairs(OldHumanoid:GetChildren()) do
+            local ExistingCloneChild = NewHumanoid:FindFirstChild(Child.Name)
+            if ExistingCloneChild then
+                pcall(function()
+                    ExistingCloneChild:Destroy()
+                end)
+            end
+            pcall(function()
+                Child.Parent = NewHumanoid
+            end)
+        end
+
+        OldHumanoid:Destroy()
+        task.wait()
+        NewHumanoid.Parent = Character
+        task.wait()
+
+        if not NewHumanoid.Parent then
+            return
+        end
+
+        pcall(function()
+            NewHumanoid.UseJumpPower = SavedJumpProperties.UseJumpPower
+        end)
+        pcall(function()
+            NewHumanoid.JumpPower = SavedJumpProperties.JumpPower
+        end)
+        pcall(function()
+            NewHumanoid.JumpHeight = SavedJumpProperties.JumpHeight
+        end)
+
+        pcall(function()
+            if SavedEvaluateStateMachine ~= nil then
+                NewHumanoid.EvaluateStateMachine = SavedEvaluateStateMachine
+            end
+        end)
+
+        for State, Enabled in pairs(SavedStates) do
+            pcall(function()
+                NewHumanoid:SetStateEnabled(State, Enabled)
+            end)
+        end
+
+        local Animator = NewHumanoid:FindFirstChildOfClass("Animator")
+        if not Animator then
+            Animator = Instance.new("Animator")
+            Animator.Parent = NewHumanoid
+        end
+
+        local Animate = Character:FindFirstChild("Animate")
+        if Animate then
+            pcall(function()
+                Animate.Disabled = true
+            end)
+            task.wait()
+            pcall(function()
+                Animate.Disabled = false
+            end)
+        end
+
+        task.wait(0.15)
+
+        local function LockHealth()
+            if GodMode and NewHumanoid and NewHumanoid.Parent then
+                pcall(function()
+                    NewHumanoid.MaxHealth = math.huge
+                    NewHumanoid.Health = math.huge
+                end)
+            end
+        end
+
+        local function BlockDeathState()
+            if not NewHumanoid or not NewHumanoid.Parent then return end
+            pcall(function()
+                NewHumanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+            end)
+            pcall(function()
+                NewHumanoid.BreakJointsOnDeath = false
+            end)
+            pcall(function()
+                NewHumanoid.RequiresNeck = false
+            end)
+        end
+
+        local function BindAntiDeath(Humanoid)
+            if not Humanoid then return end
+            Humanoid.HealthChanged:Connect(function(Health)
+                if GodMode and Humanoid and Humanoid.Parent then
+                    if Health < Humanoid.MaxHealth then
+                        pcall(function()
+                            Humanoid.Health = Humanoid.MaxHealth
+                        end)
+                    end
+                end
+            end)
+            Humanoid.Died:Connect(function()
+                if GodMode and Humanoid and Humanoid.Parent then
+                    pcall(function()
+                        Humanoid.Health = Humanoid.MaxHealth
+                    end)
+                end
+            end)
+        end
+
+        LockHealth()
+        BlockDeathState()
+        BindAntiDeath(NewHumanoid)
+
+        local function RefreshControls()
+            local PlayerScripts = Player:FindFirstChild("PlayerScripts")
+            if not PlayerScripts then return end
+            local PlayerModule = PlayerScripts:FindFirstChild("PlayerModule")
+            if not PlayerModule then return end
+            local Success, Module = pcall(function()
+                return require(PlayerModule)
+            end)
+            if not Success or not Module then return end
+            local Controls
+            pcall(function()
+                Controls = Module:GetControls()
+            end)
+            if not Controls then return end
+            pcall(function()
+                Controls:OnCharacterAdded(Character)
+            end)
+            task.wait()
+            pcall(function()
+                Controls:UpdateActiveControlModuleEnabled()
+            end)
+        end
+
+        RefreshControls()
+
+        pcall(function()
+            local Camera = workspace.CurrentCamera
+            if Camera then
+                Camera.CameraSubject = NewHumanoid
+            end
+        end)
+
+        task.wait(0.25)
+
+        if not Character.Parent then return end
+
+        local CurrentHumanoid = Character:FindFirstChildOfClass("Humanoid")
+        if CurrentHumanoid ~= NewHumanoid then return end
+
+        pcall(function()
+            NewHumanoid.UseJumpPower = SavedJumpProperties.UseJumpPower
+        end)
+        pcall(function()
+            NewHumanoid.JumpPower = SavedJumpProperties.JumpPower
+        end)
+        pcall(function()
+            NewHumanoid.JumpHeight = SavedJumpProperties.JumpHeight
+        end)
+        pcall(function()
+            if SavedEvaluateStateMachine ~= nil then
+                NewHumanoid.EvaluateStateMachine = SavedEvaluateStateMachine
+            end
+        end)
+
+        for State, Enabled in pairs(SavedStates) do
+            pcall(function()
+                NewHumanoid:SetStateEnabled(State, Enabled)
+            end)
+        end
+
+        LockHealth()
+        BlockDeathState()
+        RefreshControls()
+
+        pcall(function()
+            local Camera = workspace.CurrentCamera
+            if Camera then
+                Camera.CameraSubject = NewHumanoid
+            end
+        end)
+
+        local CurrentAnimate = Character:FindFirstChild("Animate")
+        if CurrentAnimate then
+            pcall(function()
+                CurrentAnimate.Disabled = true
+            end)
+            task.wait()
+            pcall(function()
+                CurrentAnimate.Disabled = false
+            end)
+        end
+
+        if GodModeConnection then
+            GodModeConnection:Disconnect()
+            GodModeConnection = nil
+        end
+
+        GodModeConnection = RunService.Heartbeat:Connect(function()
+            if not GodModeEnabled then return end
+
+            local Char = Player.Character
+            if not Char then return end
+
+            local Hum = Char:FindFirstChildOfClass("Humanoid")
+            if not Hum then return end
+
+            pcall(function()
+                if Hum.Health < Hum.MaxHealth then
+                    Hum.Health = Hum.MaxHealth
+                end
+                Hum.MaxHealth = math.huge
+                Hum.Health = math.huge
+                Hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+                Hum.BreakJointsOnDeath = false
+                Hum.RequiresNeck = false
+            end)
+        end)
+
+    end
+
+    local function EnableGodMode()
+        GodModeEnabled = true
+        task.spawn(RunGodMode)
+    end
+
+    local function DisableGodMode()
+        GodModeEnabled = false
+        if GodModeConnection then
+            GodModeConnection:Disconnect()
+            GodModeConnection = nil
+        end
+    end
+
+    local function ToggleGodMode()
+        if GodModeEnabled then
+            DisableGodMode()
+        else
+            EnableGodMode()
+        end
+    end
+
+    _G.YOKUDO_GodMode = {
+        Toggle = ToggleGodMode,
+        Enable = EnableGodMode,
+        Disable = DisableGodMode,
+        IsEnabled = function() return GodModeEnabled end
+    }
+
+end
+
+do
+
+    local Players = game:GetService("Players")
+    local RunService = game:GetService("RunService")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local TweenService = game:GetService("TweenService")
+
+    local Player = Players.LocalPlayer
+    local Container = workspace:FindFirstChild("AreaEggSlotsClient")
+
+    local CollectEvent = nil
+    local ForestStrike = nil
+
+    pcall(function()
+        CollectEvent = ReplicatedStorage.Packages.Networking["RF/EggWorld/AskFieldEggCarry"]
+    end)
+
+    pcall(function()
+        ForestStrike = ReplicatedStorage.Packages.Networking["RE/GuardPatrol/ForestStrike"]
+    end)
+
+    local TARGET_UID = nil
+    local INTERMEDIATE_VECTOR = Vector3.new(616.32, 70.48, -396.20)
+    local SAFE_ZONE_VECTOR = Vector3.new(544.19, 70.48, -364.23)
+
+    local Running = false
+    local CurrentMethod = "TeleportFly"
+    local ReturnMethod = "TeleportFly"
+    local FLY_SPEED = 1075
+
+    local function GetHumanoid()
+        local Char = Player.Character
+        if not Char then return nil, nil end
+        local Hum = Char:FindFirstChildOfClass("Humanoid")
+        local Root = Char:FindFirstChild("HumanoidRootPart") or Char:FindFirstChild("Torso") or Char.PrimaryPart
+        return Hum, Root
+    end
+
+    local function GetPosition(Object)
+        if not Object then return nil end
+        if Object:IsA("Model") then
+            if Object.PrimaryPart then return Object.PrimaryPart.Position end
+            local Part = Object:FindFirstChildWhichIsA("BasePart")
+            if Part then return Part.Position end
+            for _, Desc in ipairs(Object:GetDescendants()) do
+                if Desc:IsA("BasePart") then return Desc.Position end
+            end
+        elseif Object:IsA("BasePart") then
+            return Object.Position
+        end
+        return nil
+    end
+
+    local function RemoteCollectTarget()
+        if not CollectEvent or not TARGET_UID then return false end
+        local success = pcall(function()
+            return CollectEvent:InvokeServer({
+                Uid = TARGET_UID
+            })
+        end)
+        return success
+    end
+
+    local function TweenTo(targetPos, speed)
+        if not Running or not targetPos then return end
+        local _, Root = GetHumanoid()
+        if not Root then return end
+
+        local targetCFrame = (typeof(targetPos) == "Vector3") and CFrame.new(targetPos) or targetPos
+        local distance = (Root.Position - targetCFrame.Position).Magnitude
+        if distance <= 0.5 then return end
+
+        local duration = distance / math.max(speed, 1)
+        local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear)
+
+        local oldAnchored = Root.Anchored
+        Root.Anchored = true
+
+        local tween = TweenService:Create(Root, tweenInfo, {CFrame = targetCFrame})
+        tween:Play()
+
+        local completed = false
+        local conn
+        conn = tween.Completed:Connect(function()
+            completed = true
+            if conn then conn:Disconnect() end
+        end)
+
+        local startT = tick()
+        while not completed and (tick() - startT < duration + 2) and Running do
+            task.wait()
+        end
+
+        if Root and Root.Parent then
+            Root.Anchored = oldAnchored
+        end
+    end
+
+    local function StartAutoStealSequence()
+        Running = true
+        Container = workspace:FindFirstChild("AreaEggSlotsClient") or Container
+
+        local eggPosition = nil
+        if TARGET_UID then
+            local eggObj = (Container and Container:FindFirstChild(TARGET_UID)) or workspace:FindFirstChild(TARGET_UID)
+            if eggObj then
+                eggPosition = GetPosition(eggObj)
+            end
+        end
+
+        if not eggPosition then
+            Running = false
+            return
+        end
+
+        -- 1. Tween hacia el huevo a velocidad 150
+        TweenTo(eggPosition, 150)
+        if not Running then return end
+
+        -- 2. Recoger huevo y destruir el humanoid (anti-rollback)
+        RemoteCollectTarget()
+        task.wait(0.05)
+
+        local Hum, _ = GetHumanoid()
+        if Hum then
+            pcall(function()
+                Hum:Destroy()
+            end)
+        end
+        task.wait(0.05)
+
+        -- 3. Mover al personaje con el huevo al vector 616.32, 70.48, -396.20 a velocidad 3500
+        TweenTo(INTERMEDIATE_VECTOR, 3500)
+        if not Running then return end
+
+        -- 4. Soltar y agarrar el huevo otra vez / Reinicios instantáneos
+        task.wait(0.05)
+        local currentEggObj = workspace:FindFirstChild(TARGET_UID) or (Container and Container:FindFirstChild(TARGET_UID))
+        if currentEggObj then
+            local currentEggPos = GetPosition(currentEggObj)
+            if currentEggPos then
+                TweenTo(currentEggPos, 100)
+                RemoteCollectTarget()
+                task.wait(0.05)
+            end
+        else
+            RemoteCollectTarget()
+        end
+
+        -- 5. Llevar el huevo al safe zone 544.19, 70.48, -364.23 a velocidad 100
+        TweenTo(SAFE_ZONE_VECTOR, 100)
+
+        Running = false
+    end
+
+    local function Enable()
+        if Running then return end
+        if not TARGET_UID then return end
+
+        task.spawn(StartAutoStealSequence)
+    end
+
+    local function Disable()
+        Running = false
+    end
+
+    local function SetTargetId(Id)
+        TARGET_UID = Id
+    end
+
+    local function SetSpeed(Value)
+        FLY_SPEED = math.clamp(Value, 50, 5000)
+    end
+
+    local function SetMethod(Method)
+        CurrentMethod = "TeleportFly"
+    end
+
+    local function SetReturnMethod(Method)
+        ReturnMethod = "TeleportFly"
+    end
+
+    local function GetMethod()
+        return CurrentMethod
+    end
+
+    local function GetSpeed()
+        return FLY_SPEED
+    end
+
+    _G.YOKUDO_TeleportSystem = {
+        Enable = Enable,
+        Disable = Disable,
+        SetTargetId = SetTargetId,
+        SetSpeed = SetSpeed,
+        SetMethod = SetMethod,
+        SetReturnMethod = SetReturnMethod,
+        GetMethod = GetMethod,
+        GetSpeed = GetSpeed,
+        IsEnabled = function() return Running end,
+        GetTargetId = function() return TARGET_UID end
+    }
+
+end
+
+local UserInputService = game:GetService("UserInputService")
+
+local LinkedBaseURL = "https://raw.githubusercontent.com/betdoyvaka/stealanegg/main/"
+local LinkedFeatureCache = {}
+
+local function LoadLinkedFeature(path)
+    if LinkedFeatureCache[path] then
+        return LinkedFeatureCache[path]
+    end
+
+    local ok, source = pcall(function()
+        return game:HttpGet(LinkedBaseURL .. path)
+    end)
+
+    if not ok or type(source) ~= "string" or source == "" then
+        return false
+    end
+
+    local chunkOk, chunk = pcall(loadstring, source)
+    if not chunkOk or type(chunk) ~= "function" then
+        return false
+    end
+
+    local runOk, runError = pcall(chunk)
+    if not runOk then
+        return false
+    end
+
+    LinkedFeatureCache[path] = true
+    return true
+end
+
+local function Feature(name)
+    if string.sub(name, 1, 3) == "_G." then
+        name = string.sub(name, 4)
+    end
+    return rawget(_G, name)
+end
+
+local function SafeCall(label, callback)
+    local ok, result = pcall(callback)
+    if not ok then
+        return false
+    end
+    return true, result
+end
+
+local function CallFeature(name, method, ...)
+    local feature = Feature(name)
+    if not feature or type(feature[method]) ~= "function" then
+        return false
+    end
+
+    local args = table.pack(...)
+    return SafeCall(name .. "." .. method, function()
+        return feature[method](table.unpack(args, 1, args.n))
+    end)
+end
+
+task.spawn(function()
+    LoadLinkedFeature("Features/AutoAttack.lua")
+    LoadLinkedFeature("Features/AttackDrone.lua")
+    LoadLinkedFeature("Features/AFKSystem.lua")
+    LoadLinkedFeature("Features/BypassAntiCheat.lua")
+    LoadLinkedFeature("Features/ConfigSystem.lua")
+
+    CallFeature("_G.YOKUDO_ManualFastClick", "Enable")
+    CallFeature("_G.YOKUDO_BypassAntiCheat", "Enable")
+    CallFeature("_G.YOKUDO_AntiTrap", "Enable")
+    CallFeature("_G.YOKUDO_GodMode", "Enable")
+end)
+
+local AutoFarmRunning = false
+local SelectedEggData = nil
+local AutoFarmEggPriority = false
+local RecentlyCollectedEggId = nil
+
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+    LocalPlayer = Players.PlayerAdded:Wait()
+end
+local ScreenParent
+
+pcall(function()
+    if gethui then
+        ScreenParent = gethui()
+    end
+end)
+
+if not ScreenParent and LocalPlayer then
+    ScreenParent = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        or LocalPlayer:WaitForChild("PlayerGui", 10)
+end
+
+if not ScreenParent then
+    ScreenParent = game:GetService("CoreGui")
+end
+
+local Make
+
+local function CreateTpZoneMarker()
+    local markerName = "BloodzornTpZoneMarker"
+    local existingMarker = workspace:FindFirstChild(markerName)
+    if existingMarker then
+        existingMarker:Destroy()
+    end
+
+    local cornerA = CFrame.new(518.303, 70.479, -294.619)
+    local cornerB = CFrame.new(517.615, 70.479, -433.972)
+    local cornerC = CFrame.new(550.517, 70.479, -435.420)
+    local cornerD = CFrame.new(551.851, 70.479, -292.598)
+    local corners = {cornerA.Position, cornerB.Position, cornerC.Position, cornerD.Position}
+
+    local minX, maxX = corners[1].X, corners[1].X
+    local minZ, maxZ = corners[1].Z, corners[1].Z
+    local totalPosition = Vector3.new(0, 0, 0)
+    for _, position in ipairs(corners) do
+        minX = math.min(minX, position.X)
+        maxX = math.max(maxX, position.X)
+        minZ = math.min(minZ, position.Z)
+        maxZ = math.max(maxZ, position.Z)
+        totalPosition = totalPosition + position
+    end
+
+    local center = totalPosition / #corners - Vector3.new(0, 2, 0)
+    local zone = Make("Part", {
+        Name = markerName,
+        Anchored = true,
+        CanCollide = false,
+        CanTouch = false,
+        CanQuery = false,
+        CastShadow = false,
+        Material = Enum.Material.Neon,
+        Color = Color3.fromRGB(255, 35, 45),
+        Transparency = 0.58,
+        Size = Vector3.new(maxX - minX, 0.15, maxZ - minZ),
+        CFrame = CFrame.new(center)
+    }, workspace)
+
+    local billboard = Make("BillboardGui", {
+        Name = "TpZoneLabel",
+        Adornee = zone,
+        AlwaysOnTop = true,
+        MaxDistance = 1000,
+        Size = UDim2.fromOffset(250, 48),
+        StudsOffset = Vector3.new(0, 3, 0)
+    }, zone)
+
+    local label = Make("TextLabel", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Text = "USA EL SCRIPT AQUÍ",
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+        TextSize = 22,
+        Font = Enum.Font.GothamBold,
+        TextStrokeColor3 = Color3.fromRGB(120, 0, 0),
+        TextStrokeTransparency = 0.15,
+        TextXAlignment = Enum.TextXAlignment.Center,
+        TextYAlignment = Enum.TextYAlignment.Center
+    }, billboard)
+
+    return zone
+end
+
+local ExistingBloodzorn = ScreenParent:FindFirstChild("BloodzornScript")
+if ExistingBloodzorn then
+    ExistingBloodzorn:Destroy()
+end
+
+Make = function(className, properties, parent)
+    local object = Instance.new(className)
+    for property, value in pairs(properties or {}) do
+        object[property] = value
+    end
+    object.Parent = parent
+    return object
+end
+
+local markerOk, markerError = pcall(CreateTpZoneMarker)
+
+local function Round(object, radius)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, radius or 8)
+    corner.Parent = object
+end
+
+local Colors = {
+    Background = Color3.fromRGB(20, 19, 24),
+    Card = Color3.fromRGB(31, 30, 37),
+    CardSelected = Color3.fromRGB(48, 28, 34),
+    Icon = Color3.fromRGB(14, 14, 18),
+    Border = Color3.fromRGB(52, 50, 62),
+    Red = Color3.fromRGB(255, 42, 55),
+    Blue = Color3.fromRGB(103, 166, 255),
+    Green = Color3.fromRGB(91, 236, 138),
+    White = Color3.fromRGB(242, 242, 246),
+    Muted = Color3.fromRGB(145, 142, 153)
+}
+
+local BloodzornGui = Make("ScreenGui", {
+    Name = "BloodzornScript",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    DisplayOrder = 999
+}, ScreenParent)
+
+local Main = Make("Frame", {
+    Name = "Main",
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(320, 480),
+    BackgroundColor3 = Colors.Background,
+    BorderSizePixel = 0,
+    Active = true
+}, BloodzornGui)
+Round(Main, 12)
+
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Color = Color3.fromRGB(56, 54, 65)
+MainStroke.Thickness = 1
+MainStroke.Parent = Main
+
+local Header = Make("Frame", {
+    Size = UDim2.new(1, -16, 0, 54),
+    Position = UDim2.fromOffset(8, 7),
+    BackgroundTransparency = 1,
+    Active = true
+}, Main)
+
+local HeaderTitle = Make("TextLabel", {
+    Size = UDim2.new(1, -20, 0, 24),
+    Position = UDim2.fromOffset(10, 6),
+    BackgroundTransparency = 1,
+    Text = "BloodZorn Script",
+    TextColor3 = Colors.Red,
+    TextSize = 18,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Center
+}, Header)
+
+local HeaderLine = Make("Frame", {
+    Size = UDim2.new(1, -20, 0, 1),
+    Position = UDim2.fromOffset(10, 47),
+    BackgroundColor3 = Colors.Border,
+    BorderSizePixel = 0
+}, Header)
+
+local EggListFrame = Make("ScrollingFrame", {
+    Name = "EggList",
+    Size = UDim2.new(1, -16, 1, -108),
+    Position = UDim2.fromOffset(8, 57),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    CanvasSize = UDim2.new(),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = Colors.Red,
+    ScrollingDirection = Enum.ScrollingDirection.Y
+}, Main)
+
+Make("UIPadding", {
+    PaddingTop = UDim.new(0, 2),
+    PaddingBottom = UDim.new(0, 2),
+    PaddingLeft = UDim.new(0, 1),
+    PaddingRight = UDim.new(0, 1)
+}, EggListFrame)
+
+local EggListLayout = Make("UIListLayout", {
+    Padding = UDim.new(0, 5),
+    SortOrder = Enum.SortOrder.LayoutOrder
+}, EggListFrame)
+
+local Bottom = Make("Frame", {
+    Size = UDim2.new(1, -16, 0, 42),
+    Position = UDim2.new(0, 8, 1, -49),
+    BackgroundTransparency = 1
+}, Main)
+
+local GoButton = Make("TextButton", {
+    Size = UDim2.new(0.49, -3, 1, 0),
+    Position = UDim2.fromOffset(0, 0),
+    BackgroundColor3 = Colors.Red,
+    BorderSizePixel = 0,
+    Text = "GO",
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 14,
+    Font = Enum.Font.GothamBold,
+    AutoButtonColor = false
+}, Bottom)
+Round(GoButton, 10)
+
+local StopButton = Make("TextButton", {
+    Size = UDim2.new(0.49, -3, 1, 0),
+    Position = UDim2.new(0.51, 3, 0, 0),
+    BackgroundColor3 = Colors.Card,
+    BorderSizePixel = 0,
+    Text = "STOP",
+    TextColor3 = Colors.Red,
+    TextSize = 14,
+    Font = Enum.Font.GothamBold,
+    AutoButtonColor = false
+}, Bottom)
+Round(StopButton, 10)
+
+local SelectedRoute = {
+    Label = "Fly",
+    Outbound = "TeleportFly",
+    Return = "TeleportFly"
+}
+
+local SelectedEggId = nil
+local SelectedEggCategory = nil
+local ManualFarmSession = 0
+local ManualFarmRunning = false
+
+local function FormatBloodMoney(amount)
+    amount = tonumber(amount) or 0
+    if amount >= 1e12 then
+        return string.format("%.2fT", amount / 1e12)
+    elseif amount >= 1e9 then
+        return string.format("%.2fB", amount / 1e9)
+    elseif amount >= 1e6 then
+        return string.format("%.2fM", amount / 1e6)
+    elseif amount >= 1e3 then
+        return string.format("%.2fK", amount / 1e3)
+    end
+    return tostring(math.floor(amount))
+end
+
+local function FormatScale(scale)
+    scale = tonumber(scale) or 1
+    if math.abs(scale - 1) < 0.005 then
+        return "1x"
+    end
+    return string.format("%.2fx", scale)
+end
+
+local function FormatEggName(value, fallback)
+    if type(value) == "table" then
+        return FormatEggName(
+            value.DisplayName or value.Name or value.name or value[1],
+            fallback
+        )
+    end
+
+    local text = tostring(value or "")
+    if text == "" or string.find(text, "table:", 1, true) then
+        return tostring(fallback or "Huevo")
+    end
+    return text
+end
+
+local function GetLiveEggs()
+    local AutoFarm = Feature("_G.YOKUDO_AutoFarm")
+    if not AutoFarm or type(AutoFarm.ScanEggs) ~= "function" then
+        return {}
+    end
+
+    local ok, list = SafeCall("Bloodzorn egg scan", function()
+        return AutoFarm.ScanEggs()
+    end)
+
+    if not ok or type(list) ~= "table" then
+        return {}
+    end
+
+    table.sort(list, function(a, b)
+        return (tonumber(a.EarningRate) or 0) > (tonumber(b.EarningRate) or 0)
+    end)
+    return list
+end
+
+local BestEggESPFolder
+local BestEggESPBeam
+local BestEggESPPlayerAttachment
+local BestEggESPTargetAttachment
+local BestEggESPTargetPart
+
+local OldBestEggESPFolder = workspace:FindFirstChild("BloodzornBestEggESP")
+if OldBestEggESPFolder then
+    OldBestEggESPFolder:Destroy()
+end
+
+for _, descendant in ipairs(workspace:GetDescendants()) do
+    if descendant:IsA("Attachment")
+        and (descendant.Name == "BloodzornBestEggESP_Player"
+            or descendant.Name == "BloodzornBestEggESP_Target") then
+        descendant:Destroy()
+    end
+end
+
+local function GetEggTargetPart(object)
+    if not object then
+        return nil
+    end
+
+    if object:IsA("BasePart") then
+        return object
+    end
+
+    if object:IsA("Model") and object.PrimaryPart then
+        return object.PrimaryPart
+    end
+
+    for _, descendant in ipairs(object:GetDescendants()) do
+        if descendant:IsA("BasePart") then
+            return descendant
+        end
+    end
+
+    return nil
+end
+
+local function ClearBestEggESP()
+    if BestEggESPBeam then
+        BestEggESPBeam:Destroy()
+        BestEggESPBeam = nil
+    end
+    if BestEggESPFolder then
+        BestEggESPFolder:Destroy()
+        BestEggESPFolder = nil
+    end
+    if BestEggESPPlayerAttachment then
+        BestEggESPPlayerAttachment:Destroy()
+        BestEggESPPlayerAttachment = nil
+    end
+    if BestEggESPTargetAttachment then
+        BestEggESPTargetAttachment:Destroy()
+        BestEggESPTargetAttachment = nil
+    end
+    BestEggESPTargetPart = nil
+end
+
+local function UpdateBestEggESP(list)
+    local bestEgg = list and list[1]
+    local character = LocalPlayer and LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local targetPart = bestEgg and GetEggTargetPart(bestEgg.Model)
+
+    if not root or not targetPart or not targetPart:IsDescendantOf(workspace) then
+        ClearBestEggESP()
+        return
+    end
+
+    if BestEggESPTargetPart ~= targetPart
+        or not BestEggESPPlayerAttachment
+        or BestEggESPPlayerAttachment.Parent ~= root
+        or not BestEggESPTargetAttachment
+        or BestEggESPTargetAttachment.Parent ~= targetPart then
+        ClearBestEggESP()
+
+        BestEggESPFolder = Instance.new("Folder")
+        BestEggESPFolder.Name = "BloodzornBestEggESP"
+        BestEggESPFolder.Parent = workspace
+
+        BestEggESPPlayerAttachment = Instance.new("Attachment")
+        BestEggESPPlayerAttachment.Name = "BloodzornBestEggESP_Player"
+        BestEggESPPlayerAttachment.Position = Vector3.new(0, 1.5, 0)
+        BestEggESPPlayerAttachment.Parent = root
+
+        BestEggESPTargetAttachment = Instance.new("Attachment")
+        BestEggESPTargetAttachment.Name = "BloodzornBestEggESP_Target"
+        BestEggESPTargetAttachment.Position = Vector3.new(0, 1, 0)
+        BestEggESPTargetAttachment.Parent = targetPart
+
+        BestEggESPBeam = Instance.new("Beam")
+        BestEggESPBeam.Name = "BestEggLine"
+        BestEggESPBeam.Attachment0 = BestEggESPPlayerAttachment
+        BestEggESPBeam.Attachment1 = BestEggESPTargetAttachment
+        BestEggESPBeam.FaceCamera = true
+        BestEggESPBeam.LightEmission = 1
+        BestEggESPBeam.Segments = 1
+        BestEggESPBeam.Width0 = 0.28
+        BestEggESPBeam.Width1 = 0.28
+        BestEggESPBeam.Color = ColorSequence.new(Colors.Red)
+        BestEggESPBeam.Transparency = NumberSequence.new(0)
+        BestEggESPBeam.Parent = BestEggESPFolder
+
+        BestEggESPTargetPart = targetPart
+    end
+end
+
+local function FindSelectedLiveEgg(list)
+    if not SelectedEggId and not SelectedEggCategory then
+        return nil
+    end
+
+    for _, egg in ipairs(list) do
+        if egg.Id == SelectedEggId then
+            return egg
+        end
+    end
+
+    if SelectedEggCategory then
+        for _, egg in ipairs(list) do
+            if egg.Category == SelectedEggCategory then
+                SelectedEggId = egg.Id
+                return egg
+            end
+        end
+    end
+
+    return nil
+end
+
+local function ClearEggRows()
+    for _, child in ipairs(EggListFrame:GetChildren()) do
+        if child:IsA("Frame") and child.Name == "BloodzornEggRow" then
+            child:Destroy()
+        end
+    end
+end
+
+local function RenderEggList()
+    local list = GetLiveEggs()
+    UpdateBestEggESP(list)
+    local selectedStillExists = FindSelectedLiveEgg(list)
+    if SelectedEggId and not selectedStillExists and not ManualFarmRunning then
+        SelectedEggId = nil
+        SelectedEggCategory = nil
+    end
+
+    ClearEggRows()
+
+    for index, egg in ipairs(list) do
+        local isSelected = SelectedEggId == egg.Id
+        local row = Make("Frame", {
+            Name = "BloodzornEggRow",
+            Size = UDim2.new(1, -4, 0, 60),
+            BackgroundColor3 = isSelected and Colors.CardSelected or Colors.Card,
+            BorderSizePixel = 0,
+            LayoutOrder = index
+        }, EggListFrame)
+        Round(row, 9)
+
+        if isSelected then
+            local selectedLine = Make("Frame", {
+                Size = UDim2.fromOffset(4, 44),
+                Position = UDim2.fromOffset(6, 8),
+                BackgroundColor3 = Colors.Red,
+                BorderSizePixel = 0
+            }, row)
+            Round(selectedLine, 2)
+        end
+
+        local icon = Make("ImageLabel", {
+            Size = UDim2.fromOffset(46, 46),
+            Position = UDim2.fromOffset(11, 7),
+            BackgroundColor3 = Colors.Icon,
+            BorderSizePixel = 0,
+            Image = "",
+            ScaleType = Enum.ScaleType.Fit
+        }, row)
+        Round(icon, 8)
+        if egg.Icon and tostring(egg.Icon) ~= "" then
+            icon.Image = tostring(egg.Icon)
+        end
+
+        Make("TextLabel", {
+            Size = UDim2.new(0.50, 0, 0, 20),
+            Position = UDim2.fromOffset(68, 10),
+            BackgroundTransparency = 1,
+            Text = FormatEggName(
+                egg.DisplayName,
+                egg.Category or egg.Name or "Huevo"
+            ),
+            TextColor3 = Colors.White,
+            TextSize = 16,
+            Font = Enum.Font.GothamBold,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd
+        }, row)
+
+        Make("TextLabel", {
+            Size = UDim2.fromOffset(102, 22),
+            Position = UDim2.new(1, -110, 0, 19),
+            BackgroundTransparency = 1,
+            Text = FormatBloodMoney(egg.EarningRate) .. " /s",
+            TextColor3 = Colors.Green,
+            TextSize = 14,
+            Font = Enum.Font.GothamBold,
+            TextXAlignment = Enum.TextXAlignment.Right
+        }, row)
+
+        local clickArea = Make("TextButton", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Text = "",
+            AutoButtonColor = false
+        }, row)
+        clickArea.MouseButton1Click:Connect(function()
+            if ManualFarmRunning then
+                return
+            end
+            if SelectedEggId == egg.Id then
+                SelectedEggId = nil
+                SelectedEggCategory = nil
+            else
+                SelectedEggId = egg.Id
+                SelectedEggCategory = egg.Category
+            end
+            RenderEggList()
+        end)
+    end
+end
+
+local function StopBloodzornFarm(message)
+    ManualFarmSession = ManualFarmSession + 1
+    ManualFarmRunning = false
+    AutoFarmRunning = false
+    RecentlyCollectedEggId = nil
+    AutoFarmEggPriority = false
+    CallFeature("_G.YOKUDO_AutoFarm", "Disable")
+    CallFeature("_G.YOKUDO_AutoFarm", "StopTeleport")
+    CallFeature("_G.YOKUDO_AFKSystem", "Disable")
+    GoButton.BackgroundColor3 = Colors.Red
+end
+
+local function StartBloodzornFarm()
+    if ManualFarmRunning then
+        return
+    end
+
+    local list = GetLiveEggs()
+    local selected = FindSelectedLiveEgg(list)
+    if not selected then
+        return
+    end
+
+    ManualFarmRunning = true
+    AutoFarmRunning = true
+    ManualFarmSession = ManualFarmSession + 1
+    local session = ManualFarmSession
+    SelectedEggData = selected
+    AutoFarmEggPriority = true
+    GoButton.BackgroundColor3 = Color3.fromRGB(180, 25, 38)
+
+    _G.YOKUDO_SelectedMethod = SelectedRoute.Outbound
+    _G.YOKUDO_SelectedReturnMethod = SelectedRoute.Return
+    _G.YOKUDO_TeleportSpeed = 1075
+    CallFeature("_G.YOKUDO_AutoFarm", "Enable")
+    CallFeature("_G.YOKUDO_AutoFarm", "SelectEgg", selected)
+    CallFeature("_G.YOKUDO_AutoFarm", "StartTeleport")
+
+    task.spawn(function()
+        local waited = 0
+        local teleport = Feature("_G.YOKUDO_TeleportSystem")
+
+        while ManualFarmRunning and ManualFarmSession == session
+            and teleport and teleport.IsEnabled
+            and teleport.IsEnabled() and waited < 90 do
+            task.wait(0.25)
+            waited = waited + 0.25
+        end
+
+        if ManualFarmRunning and ManualFarmSession == session then
+            StopBloodzornFarm("Huevo recogido • GO detenido")
+            RenderEggList()
+        end
+    end)
+end
+
+GoButton.MouseButton1Click:Connect(StartBloodzornFarm)
+StopButton.MouseButton1Click:Connect(function()
+    StopBloodzornFarm("Recorrido detenido")
+    RenderEggList()
+end)
+
+task.spawn(function()
+    while BloodzornGui.Parent do
+        RenderEggList()
+        task.wait(0.50)
+    end
+end)
+
+local dragging = false
+local dragStart
+local startPosition
+Header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPosition = Main.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        Main.Position = UDim2.new(
+            startPosition.X.Scale,
+            startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale,
+            startPosition.Y.Offset + delta.Y
+        )
+    end
+end)
